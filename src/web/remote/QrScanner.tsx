@@ -53,6 +53,8 @@ export function QrScanner({
 
         stream = acquiredStream;
         video = videoRef.current;
+        video.muted = true;
+        video.playsInline = true;
         video.srcObject = acquiredStream;
         await video.play();
         if (cancelled) return;
@@ -125,7 +127,7 @@ export function QrScanner({
     <div className="remote-scanner-backdrop">
       <section className="remote-scanner" role="dialog" aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
-        <video ref={videoRef} playsInline muted />
+        <video ref={videoRef} autoPlay playsInline muted />
         <p>{message}</p>
         <button onClick={onClose}>关闭扫描</button>
       </section>

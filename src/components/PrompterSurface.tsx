@@ -241,7 +241,7 @@ export function PrompterSurface({
           style={{
             ...stageStyle,
             '--paragraph-spacing': `${typography.paragraphSpacing}em`,
-            '--stage-y': `${Number(translateY.toFixed(2))}px`,
+            transform: `translate3d(-50%, ${translateY}px, 0)`,
           } as React.CSSProperties}
         >
         {paragraphs}

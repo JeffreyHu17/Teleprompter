@@ -1,3 +1,4 @@
+import { useScreenWakeLock } from '../web/useScreenWakeLock';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, FlipHorizontal2, Maximize2, Minus, Pause, Play, Plus } from 'lucide-react';
 import { useTeleprompter } from './useTeleprompter';
@@ -14,7 +15,7 @@ const MIRROR_OPTIONS: Array<{ mode: MirrorMode; label: string }> = [
   { mode: 'both', label: '双轴' },
 ];
 
-export function DisplayView({ onExit }: { onExit?: () => void } = {}) {
+export function DisplayView({ onExit, remote = false }: { onExit?: () => void; remote?: boolean } = {}) {
   const { state, command } = useTeleprompter();
   const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -94,32 +95,7 @@ export function DisplayView({ onExit }: { onExit?: () => void } = {}) {
     };
   }, [revealControls]);
 
-  useEffect(() => {
-    let disposed = false;
-    let wakeLock: any = null;
-    const requestWakeLock = async () => {
-      try {
-        if ('wakeLock' in navigator) {
-          if (wakeLock && !wakeLock.released) return;
-          const acquired = await (navigator as any).wakeLock.request('screen');
-          if (disposed) { await acquired.release(); return; }
-          wakeLock = acquired;
-        }
-      } catch {
-        // Ignore wakeLock failures
-      }
-    };
-    void requestWakeLock();
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') void requestWakeLock();
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      disposed = true;
-      document.removeEventListener('visibilitychange', handleVisibility);
-      void wakeLock?.release();
-    };
-  }, []);
+  useScreenWakeLock();
 
   const armFocusRestore = useCallback(() => {
     const current = stateRef.current;
@@ -265,6 +241,7 @@ export function DisplayView({ onExit }: { onExit?: () => void } = {}) {
     >
       {onExit && <button className="display-return" data-display-control onClick={onExit}><ArrowLeft size={18} />返回稿件</button>}
       <PrompterSurface
+        className={remote ? 'remote-display-surface' : ''}
         state={state}
         viewportWidth={viewport.width}
         viewportHeight={viewport.height}

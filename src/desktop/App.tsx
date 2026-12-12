@@ -8,7 +8,7 @@ const RemoteDisplayPairing = lazy(() => import('../web/RemoteDisplayPairing').th
 function WebRemoteDisplay() {
   return (
     <>
-      <DisplayView />
+      <DisplayView remote />
       <Suspense fallback={null}><RemoteDisplayPairing /></Suspense>
     </>
   );

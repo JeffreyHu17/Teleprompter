@@ -163,6 +163,29 @@ afterEach(() => {
 });
 
 describe('remote pairing lifecycle', () => {
+  it('rejects oversized pairing data and mismatched descriptions', async () => {
+    await expect(decodePairingEnvelope('x'.repeat(33000))).rejects.toThrow('过长');
+    for (const sdp of ['x'.repeat(70000), 'x'.repeat(61000)]) {
+      const payload = await encodePairingEnvelope({ version: 1, kind: 'offer', description: { type: 'offer', sdp } });
+      await expect(decodePairingEnvelope(payload)).rejects.toThrow();
+    }
+    const mismatch = await encodePairingEnvelope({ version: 1, kind: 'answer', description: { type: 'offer', sdp: 'offer' } });
+    await expect(decodePairingEnvelope(mismatch)).rejects.toThrow('描述无效');
+  });
+
+  it('accepts display layout but rejects script replacement and malformed commands', async () => {
+    const remote = createRemote();
+    await remote.createOffer();
+    const { channel } = MockPeer.instances[0];
+    channel.open();
+    channel.receive({ type: 'state', state });
+    channel.receive({ type: 'command', id: 'change', command: { type: 'setDocument', name: 'other', text: 'other' } });
+    channel.receive({ type: 'command', id: 'bad', command: { type: 'reportLayout', layout: { ...layout(), pageAnchors: [] } } });
+    expect(sync.receiveBrowserSyncMessage).not.toHaveBeenCalled();
+    channel.receive({ type: 'command', id: 'layout', command: { type: 'reportLayout', layout: layout() } });
+    expect(sync.receiveBrowserSyncMessage).toHaveBeenCalledOnce();
+  });
+
   it('preserves compressed pairing envelopes and ordered backend-free WebRTC setup', async () => {
     const remote = createRemote();
     const payload = await remote.createOffer();
@@ -276,6 +299,33 @@ describe('remote pairing lifecycle', () => {
     expect(MockPeer.instances).toHaveLength(1);
   });
 
+  it('waits for the channel and tolerates temporary ICE loss without masking channel closure', async () => {
+    const remote = createRemote();
+    await remote.createOffer();
+    const peer = MockPeer.instances[0];
+    const transition = (state: RTCPeerConnectionState) => {
+      peer.connectionState = state;
+      peer.emit('connectionstatechange');
+    };
+    transition('connected');
+    expect(remote.current().status).not.toBe('connected');
+    peer.channel.open();
+    transition('disconnected');
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(remote.current().status).toBe('connected');
+    transition('connected');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(remote.current().status).toBe('connected');
+    transition('disconnected');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(remote.current().status).toBe('disconnected');
+    transition('connected');
+    expect(remote.current().status).toBe('connected');
+    peer.channel.close();
+    transition('connected');
+    expect(remote.current().status).toBe('disconnected');
+  });
+
   it('does not apply an old answer to a replacement peer', async () => {
     const remote = createRemote();
     await remote.createOffer();
@@ -354,13 +404,38 @@ describe('remote playback position parity', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
       type: 'position',
+      moveId: null,
       documentRevision: state.document.revision,
       typographyKey: remoteTypographyKey(state.typography),
       playing: true,
       scrollOffsetPx: 212,
     });
-    await vi.advanceTimersByTimeAsync(2000);
+    channel.receive({ type: 'command', id: 'drag', command: { type: 'setPlaying', playing: false, scrollOffsetPx: 300 } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(JSON.parse(channel.send.mock.calls.at(-1)![0]).moveId).toBe('drag');
+    await vi.advanceTimersByTimeAsync(1000);
     expect(JSON.parse(channel.send.mock.calls.at(-1)![0]).type).toBe('ping');
+  });
+
+  it('sends absolute drag positions immediately and ignores older display feedback', async () => {
+    const remote = createRemote();
+    await remote.createOffer();
+    const channel = MockPeer.instances[0].channel;
+    channel.open();
+    state = { ...state, layout: layout(), scrollOffsetPx: 300, isPlaying: false };
+    senders.forEach(send => send({ type: 'command', id: 'drag', command: { type: 'scrollStep', deltaPx: 20 } }));
+    expect(JSON.parse(channel.send.mock.calls.at(-1)![0]).command).toEqual({
+      type: 'setPlaying', playing: false, scrollOffsetPx: 300,
+    });
+    const position = {
+      type: 'position', documentRevision: state.document.revision,
+      typographyKey: remoteTypographyKey(state.typography), playing: false, scrollOffsetPx: 280,
+    };
+    channel.receive({ ...position, moveId: null });
+    channel.receive({ ...position, moveId: 'previous' });
+    expect(sync.dispatchBrowserCommand).not.toHaveBeenCalled();
+    channel.receive({ ...position, moveId: 'drag' });
+    expect(sync.dispatchBrowserCommand).toHaveBeenCalledOnce();
   });
 
   it('corrects controller drift only for matching document, typography and playback', async () => {

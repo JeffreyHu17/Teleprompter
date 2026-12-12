@@ -1,5 +1,6 @@
+import { useScreenWakeLock } from './useScreenWakeLock';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Copy, Minus, MonitorUp, Pause, Play, Plus, QrCode as QrIcon, RotateCcw, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, FileText, Gamepad2, Link2, SlidersHorizontal, Minus, MonitorUp, Pause, Play, Plus, QrCode as QrIcon, RotateCcw, X } from 'lucide-react';
 import { dispatchBrowserCommand, getBrowserState, subscribeBrowserState } from '../desktop/browserSession';
 import { DEFAULT_TYPOGRAPHY, anchorAt } from '../core/session';
 import { navigateBrowserMode } from './navigation';
@@ -8,12 +9,28 @@ import { RemoteProgramPreview } from './RemoteProgramPreview';
 import { QrCode } from './remote/QrCode';
 import { QrScanner } from './remote/QrScanner';
 import { copyText } from './remote/clipboard';
-import { RemotePeer, buildDisplayPairingUrl, type RemotePeerSnapshot } from './remote/remotePeer';
+import { MAX_PAIRING_INPUT, RemotePeer, buildDisplayPairingUrl, type RemotePeerSnapshot } from './remote/remotePeer';
 import { normalizeRemoteFont, REMOTE_FONT_OPTIONS } from './remote/previewParity';
+
+const panels = [
+  { key: "playback", label: "遥控", icon: Gamepad2 },
+  { key: "connection", label: "连接", icon: Link2 },
+  { key: "script", label: "稿件", icon: FileText },
+  { key: "settings", label: "排版", icon: SlidersHorizontal },
+] as const;
 
 function useBrowserSession() {
   const [state, setState] = useState<SessionState>(getBrowserState());
-  useEffect(() => subscribeBrowserState(setState), []);
+  useEffect(() => {
+    // Only the preview needs every playback frame. Keep manual commands immediate.
+    let lastUpdate = 0;
+    return subscribeBrowserState((next, tick) => {
+      const now = performance.now();
+      if (tick && next.isPlaying && now - lastUpdate < 80) return;
+      lastUpdate = now;
+      setState(next);
+    });
+  }, []);
   const command = useCallback((next: SessionCommand) => dispatchBrowserCommand(next), []);
   return { state, command };
 }
@@ -40,6 +57,7 @@ function returnToSingleDeviceMode() {
 }
 
 export function RemoteControlView() {
+  useScreenWakeLock();
   const { state, command } = useBrowserSession();
   const peerRef = useRef<RemotePeer | null>(null);
   if (!peerRef.current) peerRef.current = new RemotePeer('control');
@@ -53,7 +71,7 @@ export function RemoteControlView() {
   const [draft, setDraft] = useState(state.document.rawText);
   const [error, setError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
-  const [panel, setPanel] = useState<'connection' | 'script' | 'settings'>('connection');
+  const [panel, setPanel] = useState<'playback' | 'connection' | 'script' | 'settings'>('connection');
   const [editing, setEditing] = useState(false);
   const maxScroll = Math.max(1, (state.layout?.documentHeight ?? 1) - state.typography.fontSize * state.typography.lineHeight);
 
@@ -69,7 +87,13 @@ export function RemoteControlView() {
     }
   }, [command, state.typography.fontFamily]);
   useEffect(() => {
-    if (peerState.status === 'connected') { setPairingQrOpen(false); setPanel('script'); }
+    if (peerState.status === 'connected') {
+      setPairingQrOpen(false);
+      setPairingUrl('');
+      setAnswer('');
+      setError(null);
+      setPanel('playback');
+    }
   }, [peerState.status]);
 
   const remoteConnected = peerState.status === 'connected';
@@ -85,6 +109,7 @@ export function RemoteControlView() {
   }, [state.layout, state.scrollOffsetPx]);
 
   const startPairing = async () => {
+    setPairingUrl('');
     setError(null);
     setCopyStatus(null);
     setAnswer('');
@@ -131,7 +156,7 @@ export function RemoteControlView() {
   };
 
   return (
-    <main className={`remote-control-app${editing ? ' is-editing' : ''}`}>
+    <main className={`remote-control-app mode-${panel}${editing ? ' is-editing' : ''}`}>
       <div className="remote-control-fixed">
         <header className="remote-control-header">
           <div>
@@ -147,8 +172,8 @@ export function RemoteControlView() {
           </div>
         </header>
 
-        <RemoteProgramPreview state={state} onLayout={reportLocalPreviewLayout} command={command} outputConnected={remoteConnected} />
-        <div className="remote-position"><span>稿件进度</span><input aria-label="稿件进度" type="range" min="0" max={maxScroll} value={Math.min(maxScroll, state.scrollOffsetPx)} onChange={(event) => { command({ type: 'setPlaying', playing: false }); command({ type: 'scrollStep', deltaPx: Number(event.target.value) - state.scrollOffsetPx }); }} /><output>{Math.round(Math.min(1, state.scrollOffsetPx / maxScroll) * 100)}%</output></div>
+        <RemoteProgramPreview onLayout={reportLocalPreviewLayout} command={command} outputConnected={remoteConnected} />
+        <div className="remote-position"><span>稿件进度</span><input aria-label="稿件进度" type="range" min="0" max={maxScroll} value={Math.min(maxScroll, state.scrollOffsetPx)} onChange={(event) => command({ type: "setPlaying", playing: false, scrollOffsetPx: event.currentTarget.valueAsNumber })} /><output>{Math.round(Math.min(1, state.scrollOffsetPx / maxScroll) * 100)}%</output></div>
 
         <section className="remote-transport" aria-label="远程播放控制">
           <button aria-label="上一页" onClick={() => command({ type: 'navigatePage', direction: -1 })}><ChevronLeft /></button>
@@ -161,16 +186,7 @@ export function RemoteControlView() {
         <div className="remote-quick-actions"><button onClick={() => command({ type: 'navigateParagraph', direction: -1 })}>上一段</button><button onClick={() => { command({ type: 'setPlaying', playing: false }); command({ type: 'seek', anchor: anchorAt(state.document, 0) }); }}>回到开头</button><button onClick={() => command({ type: 'navigateParagraph', direction: 1 })}>下一段</button></div>
       </div>
 
-      <nav className="remote-panel-tabs" aria-label="遥控面板">{(['connection', 'script', 'settings'] as const).map((key) => <button key={key} aria-pressed={panel === key} className={panel === key ? 'active' : ''} onClick={() => setPanel(key)}>{key === 'connection' ? '设备连接' : key === 'script' ? '稿件' : '排版'}</button>)}</nav>
-      <div className={`remote-control-scroll remote-tab-${panel}`}>
-        {!remoteConnected && (
-          <p className="remote-local-preview-note">
-            尚未连接显示设备：当前可直接在本机预览播放、翻页和调速；连接后会自动切换为显示端的真实排版。
-          </p>
-        )}
-
-
-
+      <div key={panel} className={`remote-control-scroll remote-tab-${panel}`}>
         <details className="remote-panel" data-panel="connection" open>
           <summary><MonitorUp />远程显示</summary>
           <div className="remote-panel-body remote-pairing-panel">
@@ -179,7 +195,7 @@ export function RemoteControlView() {
             )}
 
             {pairingUrl && !remoteConnected && <>
-              <p>配对二维码已生成。建议让显示设备直接扫描全屏二维码；显示端生成返回码后，再用本页扫描完成连接。</p>
+              <p>显示端扫码后，用本机扫描返回码。</p>
               <div className="remote-pair-actions">
                 <button className="remote-primary" onClick={() => setPairingQrOpen(true)}><QrIcon />显示配对二维码</button>
                 <button onClick={() => setScannerOpen(true)}><QrIcon />扫描显示端返回码</button>
@@ -189,7 +205,7 @@ export function RemoteControlView() {
               {copyStatus && <p className={copyStatus.includes('失败') ? 'remote-error' : 'remote-copy-status'}>{copyStatus}</p>}
               <label className="remote-answer-field">
                 <span>无法扫码时粘贴显示端返回信息</span>
-                <textarea value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="teleprompter-pair-v1:…" />
+                <textarea maxLength={MAX_PAIRING_INPUT} value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="teleprompter-pair-v1:…" />
               </label>
               <button disabled={!answer.trim()} onClick={() => void applyAnswer(answer)}>应用返回信息</button>
             </>}
@@ -261,6 +277,19 @@ export function RemoteControlView() {
           </div>
         </details>
       </div>
+
+      <nav className="remote-panel-tabs" aria-label="遥控面板">
+        {panels.map(({ key, label, icon: Icon }) => (
+          <button
+            key={key}
+            aria-pressed={panel === key}
+            onClick={() => setPanel(key)}
+          >
+            <Icon size={21} aria-hidden="true" />
+            {label}
+          </button>
+        ))}
+      </nav>
 
       {pairingQrOpen && pairingUrl && !remoteConnected && (
         <div

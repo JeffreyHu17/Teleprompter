@@ -1757,7 +1757,6 @@ kbd {
   top: 0;
   left: 50%;
   transform-origin: center top;
-  transform: translate3d(-50%, var(--stage-y), 0);
   will-change: transform;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;

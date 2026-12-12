@@ -1,4 +1,5 @@
 import { gzipSync, gunzipSync } from 'fflate';
+import type { ScriptAnchor, SessionCommand } from '../../types/session';
 import {
   createBrowserSyncCommand,
   dispatchBrowserCommand,
@@ -28,9 +29,11 @@ type WireMessage =
   | BrowserSyncMessage
   | { type: 'ping'; sentAt: number }
   | { type: 'pong'; sentAt: number }
-  | { type: 'position'; documentRevision: number; typographyKey: string; playing: boolean; scrollOffsetPx: number };
+  | { type: 'position'; documentRevision: number; typographyKey: string; playing: boolean; scrollOffsetPx: number; moveId?: string | null };
 
 const PAIRING_PREFIX = 'teleprompter-pair-v1:';
+export const MAX_PAIRING_INPUT = 32768;
+const MAX_PAIRING_BYTES = 65536;
 const ICE_GATHERING_TIMEOUT_MS = 15_000;
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -51,12 +54,19 @@ export async function encodePairingEnvelope(envelope: PairingEnvelope): Promise<
 }
 
 export async function decodePairingEnvelope(payload: string): Promise<PairingEnvelope> {
+  if (payload.length > MAX_PAIRING_INPUT) throw new Error('配对信息过长');
   const normalized = payload.trim();
   if (!normalized.startsWith(PAIRING_PREFIX)) throw new Error('无法识别配对信息');
   const encoded = normalized.slice(PAIRING_PREFIX.length);
   let bytes: Uint8Array;
   try {
-    bytes = gunzipSync(base64UrlToBytes(encoded));
+    const compressed = base64UrlToBytes(encoded);
+    if (compressed.length < 18) throw new Error('gzip');
+    const size = new DataView(compressed.buffer, compressed.byteOffset).getUint32(compressed.length - 4, true);
+    if (!size || size > MAX_PAIRING_BYTES) throw new Error('size');
+    // Never let the untrusted gzip trailer determine the allocation.
+    bytes = gunzipSync(compressed, { out: new Uint8Array(MAX_PAIRING_BYTES + 1) });
+    if (bytes.length !== size) throw new Error('size');
   } catch {
     throw new Error('配对信息损坏或不完整');
   }
@@ -75,7 +85,11 @@ export async function decodePairingEnvelope(payload: string): Promise<PairingEnv
   if (envelope.version !== 1 || (envelope.kind !== 'offer' && envelope.kind !== 'answer') || !envelope.description) {
     throw new Error('配对信息版本不受支持');
   }
-  return envelope as PairingEnvelope;
+  const { type, sdp } = envelope.description;
+  if (type !== envelope.kind || typeof sdp !== 'string' || !sdp.trim() || sdp.length > 60000) {
+    throw new Error('配对描述无效');
+  }
+  return { version: 1, kind: envelope.kind, description: { type, sdp } };
 }
 
 export function buildDisplayPairingUrl(payload: string): string {
@@ -87,6 +101,7 @@ export function buildDisplayPairingUrl(payload: string): string {
 }
 
 export function extractPairingPayload(value: string): string | null {
+  if (value.length > MAX_PAIRING_INPUT) return null;
   const normalized = value.trim();
   if (!normalized) return null;
   if (normalized.startsWith(PAIRING_PREFIX)) return normalized;
@@ -157,6 +172,54 @@ function waitForIceGathering(peer: RTCPeerConnection, signal: AbortSignal): Prom
   });
 }
 
+function validOffset(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= 100_000_000;
+}
+
+function validAnchor(anchor: ScriptAnchor): boolean {
+  return typeof anchor?.paragraphId === 'string' && anchor.paragraphId.length <= 256
+    && [anchor.paragraphIndex, anchor.charOffset, anchor.globalOffset].every(
+      value => Number.isInteger(value) && validOffset(value),
+    );
+}
+
+function allowedDisplayCommand(command: SessionCommand): boolean {
+  switch (command?.type) {
+    case 'togglePlay':
+    case 'setPlaying':
+      return (command.type === 'togglePlay' || typeof command.playing === 'boolean')
+        && (command.scrollOffsetPx === undefined || validOffset(command.scrollOffsetPx));
+    case 'navigatePage':
+    case 'navigateParagraph':
+      return command.direction === 1 || command.direction === -1;
+    case 'adjustSpeed':
+      return Number.isFinite(command.delta) && Math.abs(command.delta) <= 100;
+    case 'scrollStep':
+      return Number.isFinite(command.deltaPx) && Math.abs(command.deltaPx) <= 100_000;
+    case 'seek':
+      return validAnchor(command.anchor);
+    case 'setMirror':
+      return ['none', 'horizontal', 'vertical', 'both'].includes(command.mode);
+    case 'reportLayout': {
+      const layout = command.layout;
+      return layout?.documentRevision === getBrowserState().document.revision
+        && Number.isSafeInteger(layout.revision)
+        && [layout.viewportWidth, layout.viewportHeight, layout.textWidthPx].every(
+          value => Number.isFinite(value) && value > 0 && value <= 65536,
+        )
+        && validOffset(layout.documentHeight)
+        && Array.isArray(layout.pageAnchors) && layout.pageAnchors.length === layout.pageCount
+        && layout.pageAnchors.every(validAnchor)
+        && Array.isArray(layout.pageScrollOffsets) && layout.pageScrollOffsets.length === layout.pageCount
+        && layout.pageScrollOffsets.every(validOffset)
+        && Array.isArray(layout.paragraphScrollOffsets) && layout.paragraphScrollOffsets.every(validOffset)
+        && (command.preserveFocusAnchor === undefined || validAnchor(command.preserveFocusAnchor));
+    }
+    default:
+      return false;
+  }
+}
+
 export class RemotePeer {
   private peer: RTCPeerConnection | null = null;
   private channel: RTCDataChannel | null = null;
@@ -194,11 +257,23 @@ export class RemotePeer {
     const controller = new AbortController();
     this.peer = peer;
     this.connectionAbort = controller;
+    let disconnectTimer: number | undefined;
     const onConnectionState = () => {
       if (this.peer !== peer) return;
-      if (peer.connectionState === 'connected') this.update({ status: 'connected', error: null });
+      window.clearTimeout(disconnectTimer);
+      if (peer.connectionState === 'connected') {
+        if (this.channel?.readyState === 'open') this.update({ status: 'connected', error: null });
+      }
       else if (peer.connectionState === 'failed') this.update({ status: 'error', error: 'P2P 连接失败，请重新配对' });
-      else if (peer.connectionState === 'disconnected' || peer.connectionState === 'closed') this.update({ status: 'disconnected' });
+      else if (peer.connectionState === 'disconnected') {
+        // ICE can recover while the existing data channel stays open.
+        disconnectTimer = window.setTimeout(() => {
+          if (this.peer === peer && peer.connectionState === 'disconnected') {
+            this.update({ status: 'disconnected', latencyMs: null, error: '网络连接中断，请等待恢复或重新配对' });
+          }
+        }, 5000);
+      }
+      else if (peer.connectionState === 'closed') this.update({ status: 'disconnected' });
       else if (peer.connectionState === 'connecting') this.update({ status: 'connecting' });
     };
     const onDataChannel = (event: RTCDataChannelEvent) => {
@@ -207,6 +282,7 @@ export class RemotePeer {
     peer.addEventListener('connectionstatechange', onConnectionState);
     if (this.role === 'display') peer.addEventListener('datachannel', onDataChannel);
     this.removePeerListeners = () => {
+      window.clearTimeout(disconnectTimer);
       peer.removeEventListener('connectionstatechange', onConnectionState);
       peer.removeEventListener('datachannel', onDataChannel);
     };
@@ -235,12 +311,14 @@ export class RemotePeer {
     this.channel = channel;
     let reportedLayout: ReturnType<typeof getBrowserState>['layout'] = null;
     let receivedControllerState = false;
+    let moveId: string | null = null;
     const sendPosition = () => {
       if (this.role !== 'display' || !receivedControllerState || channel.readyState !== 'open') return;
       const local = getBrowserState();
       if (!local.layout || local.layout.documentRevision !== local.document.revision) return;
       channel.send(JSON.stringify({
         type: 'position',
+        moveId,
         documentRevision: local.document.revision,
         typographyKey: remoteTypographyKey(local.typography),
         playing: local.isPlaying,
@@ -249,6 +327,17 @@ export class RemotePeer {
     };
     const send = (message: BrowserSyncMessage) => {
       if (this.channel !== channel || channel.readyState !== 'open') return;
+      if (this.role === 'control' && message.type === 'command') {
+        const command = message.command;
+        if (command.type === 'scrollStep') {
+          // Send the post-reducer position so differing scroll bounds cannot accumulate drift.
+          const { isPlaying, scrollOffsetPx } = getBrowserState();
+          message = { ...message, command: { type: 'setPlaying', playing: isPlaying, scrollOffsetPx } };
+        }
+        if (message.command.type === 'setPlaying' && message.command.scrollOffsetPx !== undefined) {
+          moveId = message.id;
+        }
+      }
       channel.send(JSON.stringify(message));
       if (message.type === 'command' && message.command.type === 'reportLayout') {
         reportedLayout = message.command.layout;
@@ -278,6 +367,8 @@ export class RemotePeer {
         }
         if (message.type === 'position') {
           if (this.role !== 'control') return;
+          // Older displays omit moveId. New displays echo the last applied move.
+          if (message.moveId !== undefined && message.moveId !== moveId) return;
           const local = getBrowserState();
           if (
             local.document.revision !== message.documentRevision
@@ -314,7 +405,12 @@ export class RemotePeer {
           }
           return;
         }
-        if (message.type === 'command' || message.type === 'state') {
+        if (message.type === 'command') {
+          if (this.role === 'display' && message.command.type === 'setPlaying' && message.command.scrollOffsetPx !== undefined) {
+            moveId = message.id;
+          }
+          if (this.role === 'control' && (typeof message.id !== 'string' || !message.id || message.id.length > 128
+            || !allowedDisplayCommand(message.command))) return;
           receiveBrowserSyncMessage(message);
         }
       } catch (error) {
@@ -324,7 +420,7 @@ export class RemotePeer {
     const onClose = () => {
       if (this.channel !== channel) return;
       this.releaseChannel();
-      this.update({ status: 'disconnected', latencyMs: null });
+      this.update({ status: 'disconnected', latencyMs: null, error: this.snapshot.error ?? '数据通道已关闭，请重新配对' });
     };
     channel.addEventListener('open', onOpen);
     channel.addEventListener('message', onMessage);
@@ -414,9 +510,12 @@ export class RemotePeer {
     const envelope = await decodePairingEnvelope(payload);
     this.assertCurrentConnection(peer);
     if (envelope.kind !== 'answer') throw new Error('需要显示设备的 Answer');
-    this.update({ status: 'connecting', error: null });
+    if (peer.remoteDescription) {
+      throw new Error('已应用返回码，请等待连接或重新生成主控二维码');
+    }
     await peer.setRemoteDescription(envelope.description);
     this.assertCurrentConnection(peer);
+    if (this.snapshot.status === 'waiting') this.update({ status: 'connecting', error: null });
   }
 
   close(): void {

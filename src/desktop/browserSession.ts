@@ -19,7 +19,8 @@ function loadInitialState(): SessionState {
 }
 
 let state = loadInitialState();
-const listeners = new Set<(next: SessionState) => void>();
+type BrowserStateListener = (next: SessionState, tick: boolean) => void;
+const listeners = new Set<BrowserStateListener>();
 
 export type BrowserCommandSyncMessage = { type: 'command'; id: string; command: SessionCommand; source?: 'display' };
 
@@ -83,10 +84,10 @@ export function getBrowserState(): SessionState {
   return state;
 }
 
-function publishState(next: SessionState): void {
+function publishState(next: SessionState, tick = false): void {
   state = next;
   updatePlaybackClock();
-  listeners.forEach((listener) => listener(state));
+  listeners.forEach((listener) => listener(state, tick));
 }
 
 export function createBrowserSyncCommand(command: SessionCommand): BrowserCommandSyncMessage {
@@ -123,7 +124,7 @@ export function receiveBrowserSyncMessage(message: BrowserSyncMessage): void {
 export function dispatchBrowserCommand(command: SessionCommand, broadcast = true): void {
   const next = sessionReducer(state, command);
   if (next === state) return;
-  publishState(next);
+  publishState(next, command.type === 'tick');
 
   if (!['tick', 'reportLayout', 'setTracker', 'setDisplayOpen', 'setPlaying', 'togglePlay', 'seek', 'scrollStep', 'setFocusAdjusting'].includes(command.type)) {
     schedulePersist();
@@ -224,7 +225,7 @@ if (syncChannel) {
   };
 }
 
-export function subscribeBrowserState(listener: (next: SessionState) => void): () => void {
+export function subscribeBrowserState(listener: BrowserStateListener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }

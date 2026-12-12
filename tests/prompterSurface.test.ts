@@ -45,7 +45,7 @@ describe('prompter render work', () => {
     for (let i = 1; i <= 600; i++) {
       const stage = find(render({ ...state, isPlaying: true, scrollOffsetPx: i }), 'prompter-stage')!;
       expect(stage.props.children).toBe(first.props.children);
-      expect(stage.props.style?.['--stage-y']).not.toBe(first.props.style?.['--stage-y']);
+      expect(stage.props.style?.transform).not.toBe(first.props.style?.transform);
     }
   });
 

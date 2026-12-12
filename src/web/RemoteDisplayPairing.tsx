@@ -5,6 +5,7 @@ import { QrScanner } from './remote/QrScanner';
 import { copyText } from './remote/clipboard';
 import {
   extractPairingPayload,
+  MAX_PAIRING_INPUT,
   pairingPayloadFromLocation,
   RemotePeer,
   type RemotePeerSnapshot,
@@ -64,6 +65,7 @@ export function RemoteDisplayPairing() {
 
   useEffect(() => {
     if (snapshot.status !== 'connected') return;
+    setAnswer('');
     const url = new URL(window.location.href);
     url.hash = '';
     history.replaceState(null, '', url);
@@ -128,6 +130,7 @@ export function RemoteDisplayPairing() {
             <label className="remote-display-manual-input">
               <span>手动粘贴配对信息</span>
               <textarea
+                maxLength={MAX_PAIRING_INPUT}
                 value={manualOffer}
                 onChange={(event) => setManualOffer(event.target.value)}
                 placeholder="粘贴主控配对链接或 teleprompter-pair-v1:…"
