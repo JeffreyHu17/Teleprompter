@@ -145,7 +145,9 @@ export function RemoteControlView() {
   }, [peer]);
 
   useEffect(() => {
-    if (!autoReply || peerState.status !== 'waiting') return;
+    // WebRTC can report connecting during ICE before we have an answer.
+    // Only replacement/clearing of the offer (or fallback) ends this wait.
+    if (!autoReply) return;
     const relay = relayPairing(pairingUrl);
     let active = true;
     void relay.result.then(async value => {
@@ -156,7 +158,7 @@ export function RemoteControlView() {
       if (active) setFallback(true);
     });
     return () => { active = false; relay.cancel(); };
-  }, [autoReply, pairingUrl, peerState.status, applyAnswer]);
+  }, [autoReply, pairingUrl, applyAnswer]);
 
   const handleAnswerScan = useCallback((value: string) => {
     setAnswer(value);
