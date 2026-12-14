@@ -5,11 +5,13 @@ export function QrScanner({
   hint,
   onScan,
   onClose,
+  closeLabel = '关闭扫描',
 }: {
   title: string;
   hint: string;
   onScan: (value: string) => boolean | Promise<boolean>;
   onClose: () => void;
+  closeLabel?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const onScanRef = useRef(onScan);
@@ -129,7 +131,7 @@ export function QrScanner({
         <h2>{title}</h2>
         <video ref={videoRef} autoPlay playsInline muted />
         <p>{message}</p>
-        <button onClick={onClose}>关闭扫描</button>
+        <button onClick={onClose}>{closeLabel}</button>
       </section>
     </div>
   );

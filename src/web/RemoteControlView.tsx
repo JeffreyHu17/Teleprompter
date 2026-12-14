@@ -1,6 +1,6 @@
 import { useScreenWakeLock } from './useScreenWakeLock';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Copy, FileText, Gamepad2, Link2, SlidersHorizontal, Minus, MonitorUp, Pause, Play, Plus, QrCode as QrIcon, RotateCcw, X } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Copy, FileText, Gamepad2, Link2, SlidersHorizontal, Minus, MonitorUp, Pause, Play, Plus, QrCode as QrIcon, RotateCcw, X } from 'lucide-react';
 import { dispatchBrowserCommand, getBrowserState, subscribeBrowserState } from '../desktop/browserSession';
 import { DEFAULT_TYPOGRAPHY, anchorAt } from '../core/session';
 import { navigateBrowserMode } from './navigation';
@@ -12,7 +12,6 @@ import { QrCode } from './remote/QrCode';
 import { QrScanner } from './remote/QrScanner';
 import { copyText } from './remote/clipboard';
 import { MAX_PAIRING_INPUT, RemotePeer, buildDisplayPairingUrl, type RemotePeerSnapshot } from './remote/remotePeer';
-import { enableAutoReply, hasAutoReply, relayPairing } from './remote/pairingRelay';
 import { normalizeRemoteFont, REMOTE_FONT_OPTIONS } from './remote/previewParity';
 
 const panels = [
@@ -39,7 +38,7 @@ function useBrowserSession() {
 }
 
 function statusLabel(snapshot: RemotePeerSnapshot): string {
-  if (snapshot.status === 'connected') return snapshot.latencyMs === null ? '显示设备已连接' : `显示设备已连接 · 连接往返 ${snapshot.latencyMs} ms`;
+  if (snapshot.status === 'connected') return snapshot.latencyMs === null ? '显示设备已连接' : `显示设备已连接 · ${snapshot.latencyMs} ms`;
   if (snapshot.status === 'preparing') return '正在生成配对信息…';
   if (snapshot.status === 'waiting') return '等待显示设备返回连接响应';
   if (snapshot.status === 'connecting') return '正在建立 P2P 连接…';
@@ -69,10 +68,8 @@ export function RemoteControlView() {
   const [peerState, setPeerState] = useState<RemotePeerSnapshot>(peer.current());
   const [pairingUrl, setPairingUrl] = useState('');
   const [answer, setAnswer] = useState('');
-  const [scannerOpen, setScannerOpen] = useState(false);
-  const acceptingRef = useRef(false);
-  const [fallback, setFallback] = useState(false);
-  const autoReply = hasAutoReply(pairingUrl) && !fallback;
+  const [scanOrigin, setScanOrigin] = useState<'panel' | 'qr' | null>(null);
+  const acceptingAnswer = useRef(false);
   const [pairingQrOpen, setPairingQrOpen] = useState(false);
   const [draft, setDraft] = useState(state.document.rawText);
   const [error, setError] = useState<string | null>(null);
@@ -123,8 +120,7 @@ export function RemoteControlView() {
     setAnswer('');
     try {
       const offer = await peer.createOffer();
-      setFallback(false);
-      setPairingUrl(enableAutoReply(buildDisplayPairingUrl(offer)));
+      setPairingUrl(buildDisplayPairingUrl(offer));
       setPairingQrOpen(true);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : String(nextError));
@@ -133,36 +129,20 @@ export function RemoteControlView() {
 
   const applyAnswer = useCallback(async (value: string): Promise<boolean> => {
     const normalized = value.trim();
-    if (!normalized || acceptingRef.current) return false;
-    acceptingRef.current = true;
+    if (!normalized || acceptingAnswer.current) return false;
+    acceptingAnswer.current = true;
     setError(null);
     try {
       await peer.acceptAnswer(normalized);
-      setScannerOpen(false);
+      setScanOrigin(null);
       return true;
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : String(nextError));
       return false;
     } finally {
-      acceptingRef.current = false;
+      acceptingAnswer.current = false;
     }
   }, [peer]);
-
-  useEffect(() => {
-    // WebRTC can report connecting during ICE before we have an answer.
-    // Only replacement/clearing of the offer (or fallback) ends this wait.
-    if (!autoReply) return;
-    const relay = relayPairing(pairingUrl);
-    let active = true;
-    void relay.result.then(async value => {
-      if (!active) return;
-      const accepted = await applyAnswer(value);
-      if (active && !accepted) setFallback(true);
-    }).catch(() => {
-      if (active) setFallback(true);
-    });
-    return () => { active = false; relay.cancel(); };
-  }, [autoReply, pairingUrl, applyAnswer]);
 
   const handleAnswerScan = useCallback((value: string) => {
     setAnswer(value);
@@ -223,10 +203,10 @@ export function RemoteControlView() {
             )}
 
             {pairingUrl && !remoteConnected && <>
-              <p>{autoReply ? '显示端扫码后自动连接。若未连上，可手动扫描返回码。' : '显示端扫码后，用本机扫描返回码。'}</p>
+              <p>显示端扫码后，用本机扫描返回码。</p>
               <div className="remote-pair-actions">
                 <button className="remote-primary" onClick={() => setPairingQrOpen(true)}><QrIcon />显示配对二维码</button>
-                <button onClick={() => setScannerOpen(true)}><QrIcon />扫描显示端返回码</button>
+                <button onClick={() => setScanOrigin('panel')}><QrIcon />扫描显示端返回码</button>
                 <button onClick={() => void copyPairingUrl()}><Copy />复制配对链接</button>
                 <button onClick={() => void startPairing()}><RotateCcw />重新生成</button>
               </div>
@@ -333,21 +313,27 @@ export function RemoteControlView() {
             <header>
               <div>
                 <span className="eyebrow">PAIRING</span>
-                <h2 id="remote-pairing-qr-title">显示设备扫码配对</h2>
+                <h2 id="remote-pairing-qr-title">第 1 步：让显示端扫码</h2>
               </div>
               <button className="remote-pairing-qr-close" title="关闭二维码" aria-label="关闭二维码" onClick={() => setPairingQrOpen(false)}>
                 <X />
               </button>
             </header>
 
-            <p>{autoReply ? '请在 90 秒内用显示设备扫码，返回信息会加密自动发送。' : '用显示设备扫码，再用本机扫描显示设备的返回码。'}</p>
+            <p>用 iPad 扫下方二维码。出现返回码后，在本机点第 2 步。</p>
+
+            <div className="remote-pairing-qr-actions remote-pairing-qr-next">
+              <button type="button" className="remote-primary" onClick={() => {
+                setPairingQrOpen(false);
+                setScanOrigin('qr');
+              }}><Camera />第 2 步：扫描显示端返回码</button>
+            </div>
 
             <div className="remote-pairing-qr-code">
               <QrCode value={pairingUrl} label="显示设备配对二维码" size={340} />
             </div>
 
             <div className="remote-pairing-qr-actions">
-              <button onClick={() => { setPairingQrOpen(false); setScannerOpen(true); }}><QrIcon />扫描返回码</button>
               <button onClick={() => void copyPairingUrl()}><Copy />复制配对链接</button>
               <button onClick={() => void startPairing()}><RotateCcw />重新生成</button>
             </div>
@@ -356,12 +342,16 @@ export function RemoteControlView() {
         </div>
       )}
 
-      {scannerOpen && (
+      {scanOrigin && (
         <QrScanner
           title="扫描显示端返回码"
           hint="对准显示设备上的返回二维码"
           onScan={handleAnswerScan}
-          onClose={() => setScannerOpen(false)}
+          closeLabel={scanOrigin === 'qr' ? '返回主控二维码' : undefined}
+          onClose={() => {
+            if (scanOrigin === 'qr' && pairingUrl) setPairingQrOpen(true);
+            setScanOrigin(null);
+          }}
         />
       )}
     </main>

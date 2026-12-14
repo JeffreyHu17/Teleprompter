@@ -2,7 +2,6 @@ import type { TeleprompterApi } from '../../electron/preload';
 
 declare global {
   interface ImportMetaEnv {
-    readonly VITE_PAIRING_RELAY?: string;
     readonly VITE_TARGET?: 'desktop' | 'android';
   }
 

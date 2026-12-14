@@ -3024,6 +3024,17 @@ kbd {
   color: var(--text);
 }
 
+.remote-pairing-qr-next {
+  width: 100%;
+}
+
+.remote-pairing-qr-next button.remote-primary {
+  width: min(100%, 360px);
+  background: var(--green);
+  color: var(--bg);
+  font-weight: 700;
+}
+
 .remote-pairing-qr-actions svg {
   width: 17px;
   height: 17px;
@@ -3058,6 +3069,7 @@ kbd {
   }
 
   .remote-pairing-qr-dialog {
+    align-content: start;
     gap: 9px;
     padding: 14px;
   }
