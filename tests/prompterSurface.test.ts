@@ -38,6 +38,17 @@ function render(state: ReturnType<typeof initialSessionState>, previewMirrorMode
 beforeEach(() => { hooks.memo = []; hooks.refs = []; });
 
 describe('prompter render work', () => {
+  it('renders the center line on adjustment even with a transparent band, and allows opt-in on air', () => {
+    const state = initialSessionState();
+    state.typography.focusOpacity = 0;
+    expect(find(render(state), 'reading-guide')).toBeUndefined();
+    const line = find(render({ ...state, focusAdjusting: true }), 'reading-guide')!;
+    expect(line.props.style?.top).toContain('42%');
+    expect(line.props.style?.opacity).toBe(1);
+    state.typography.showReadingGuide = true;
+    expect(find(render(state), 'reading-guide')).toBeDefined();
+  });
+
   it('reuses the complete paragraph subtree for 600 scroll frames', () => {
     const state = { ...initialSessionState(), document: createDocument('long', Array(500).fill('欢迎使用提词器。').join('\n\n')) };
     const first = find(render(state), 'prompter-stage')!;

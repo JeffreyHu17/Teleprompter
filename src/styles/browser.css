@@ -30,6 +30,7 @@
 .studio-script-label span { color: var(--muted); flex-shrink: 0; font-size: 11px; }
 .studio-document textarea { display: block; width: 100%; min-height: 240px; height: 32dvh; resize: vertical; padding: 8px 16px 16px; border: 0; background: transparent; color: var(--text); font-size: 16px; line-height: 1.85; }
 .studio-save-note { padding: 0 16px 12px; margin: 0; color: var(--muted); font-size: 10px; }
+.studio-focus-preview { position: relative; height: 68px; margin-top: -16px; border-radius: 8px; background: repeating-linear-gradient(#121512 0 8px, #262a25 8px 10px); }
 .studio-settings { display: grid; gap: 22px; padding: 20px 16px; font-size: 13px; }
 .studio-footer { position: fixed; z-index: 25; bottom: 0; left: 0; right: 0; display: grid; justify-items: center; gap: 10px; padding: 14px 20px max(16px, env(safe-area-inset-bottom)); background: rgba(16,18,16,.96); border-top: 1px solid var(--line); max-width: none; backdrop-filter: blur(12px); }
 .studio-footer button { width: min(680px, 100%); min-height: 52px; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 18px; border: 0; border-radius: 10px; color: #101710; background: var(--green); font-weight: 650; font-size: 15px; }
@@ -160,9 +161,9 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .remote-control-app .remote-control-header small { font-size: 12px; }
 }
 
-/* Remote movement already arrives at frame cadence. */
-.remote-display-surface .prompter-stage,
-.remote-program-surface .prompter-stage { transition: none; }
+/* Page turns use the single-device slide. Dragging and clock corrections stay immediate. */
+.remote-display-surface .prompter-stage:not(.page-transition),
+.remote-program-surface .prompter-stage:not(.page-transition) { transition: none; }
 
 .remote-control-app :is(.remote-control-fixed, .remote-panel, .remote-pairing-qr-actions) button {
   min-height: 44px;

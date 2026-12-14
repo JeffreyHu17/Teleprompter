@@ -206,7 +206,18 @@ export function PrompterSurface({
   const translateY = state.playbackMode === 'ai'
     ? focusY - anchorY
     : focusY - lineCenterOffset - state.scrollOffsetPx;
-  const showFocusGuide = Boolean(state.focusAdjusting);
+  // Remote controllers transmit typography, not the local adjustment timer.
+  const previousFocus = useRef(typography.focusPosition);
+  const [movingGuide, setMovingGuide] = useState(false);
+  useLayoutEffect(() => {
+    if (previousFocus.current === typography.focusPosition) return;
+    previousFocus.current = typography.focusPosition;
+    setMovingGuide(true);
+    const timer = window.setTimeout(() => setMovingGuide(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [typography.focusPosition]);
+  const showFocusGuide = Boolean(state.focusAdjusting || movingGuide);
+  const showLine = showFocusGuide || showTextBounds || typography.showReadingGuide;
   return (
     <div
       className={`prompter-output ${className}`.trim()}
@@ -224,6 +235,15 @@ export function PrompterSurface({
         </div>
       )}
       <div className="prompter-mirror-layer" style={{ transform: viewTransform(state.mirrorMode, previewMirrorMode) }}>
+        {showLine && <div
+          className="reading-guide"
+          aria-hidden="true"
+          style={{
+            top: `clamp(2px, ${typography.focusPosition}%, 100% - 2px)`,
+            color: typography.focusColor,
+            opacity: showFocusGuide ? 1 : .76,
+          }}
+        />}
         <div
           className={`focus-band ${showFocusGuide ? 'is-visible' : ''}`.trim()}
           style={{
@@ -237,7 +257,7 @@ export function PrompterSurface({
         />
         <div
           ref={stageRef}
-          className={`prompter-stage ${state.isPlaying && state.playbackMode === 'fixed' ? 'is-playing' : ''}`.trim()}
+          className={`prompter-stage ${state.pageTransition ? 'page-transition' : ''} ${state.isPlaying && state.playbackMode === 'fixed' ? 'is-playing' : ''}`.trim()}
           style={{
             ...stageStyle,
             '--paragraph-spacing': `${typography.paragraphSpacing}em`,

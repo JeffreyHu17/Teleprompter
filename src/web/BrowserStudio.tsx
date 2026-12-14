@@ -1,3 +1,4 @@
+import { ControllerKeys } from '../components/ControllerKeys';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, FileUp, Monitor, Play, Radio, Settings2, Smartphone, Type } from 'lucide-react';
 import { DisplayView } from '../desktop/DisplayView';
@@ -77,11 +78,17 @@ export function BrowserStudio() {
         <p className="studio-save-note">修改后自动保存 · 支持 TXT、Markdown 和 Word</p>
       </> : <div className="studio-settings remote-settings">
         <label>字号<output>{state.typography.fontSize}px</output><input aria-label="字号" type="range" min="20" max="80" value={state.typography.fontSize} onChange={(event) => command({ type: 'setTypography', patch: { fontSize: Number(event.target.value) } })} /></label>
-        <label>滚动速度<output>{state.scrollSpeedPxPerSecond} px/s</output><input aria-label="滚动速度" type="range" min="5" max="150" value={state.scrollSpeedPxPerSecond} onChange={(event) => command({ type: 'setSpeed', speed: Number(event.target.value) })} /></label>
+        <label>滚动速度<output>{state.scrollSpeedPxPerSecond} px/s</output><input aria-label="滚动速度" type="range" min="1" max="2000" value={state.scrollSpeedPxPerSecond} onChange={(event) => command({ type: 'setSpeed', speed: Number(event.target.value) })} /></label>
         <label>行距<output>{state.typography.lineHeight.toFixed(2)}</output><input aria-label="行距" type="range" min="1" max="2.5" step="0.05" value={state.typography.lineHeight} onChange={(event) => command({ type: 'setTypography', patch: { lineHeight: Number(event.target.value) } })} /></label>
         <label>左右留白<output>{state.typography.sidePadding}px</output><input aria-label="左右留白" type="range" min="8" max="60" value={state.typography.sidePadding} onChange={(event) => command({ type: 'setTypography', patch: { sidePadding: Number(event.target.value) } })} /></label>
+        <label>焦点位置 <output>{state.typography.focusPosition}%</output><input aria-label="焦点位置" type="range" min="10" max="80" value={state.typography.focusPosition} onChange={(event) => command({ type: 'setTypography', patch: { focusPosition: Number(event.target.value) } })} /></label>
+        <div className="studio-focus-preview" aria-hidden="true">
+          <div className="reading-guide" style={{ color: state.typography.focusColor, top: `${state.typography.focusPosition}%` }} />
+        </div>
+        <label>提词屏常显焦点线<input type="checkbox" checked={Boolean(state.typography.showReadingGuide)} onChange={(event) => command({ type: 'setTypography', patch: { showReadingGuide: event.target.checked } })} /></label>
         <div className="remote-mirror-setting"><span>镜像</span><div className="remote-mirror-options">{(['none', 'horizontal', 'vertical', 'both'] as const).map((mode, index) => <button key={mode} aria-pressed={state.mirrorMode === mode} className={state.mirrorMode === mode ? 'active' : ''} onClick={() => command({ type: 'setMirror', mode })}>{['正常', '水平', '垂直', '双轴'][index]}</button>)}</div></div>
         <button className="button secondary" onClick={() => command({ type: 'setTypography', patch: { ...DEFAULT_TYPOGRAPHY, fontSize: 38, sidePadding: 24, lineHeight: 1.65 } })}>恢复阅读设置</button>
+        <ControllerKeys />
       </div>}
     </section>
     <footer className="studio-footer"><button onClick={() => { save(); setReading(true); }} disabled={!draft.trim()}><Play size={18} fill="currentColor" />开始提词<ArrowRight size={18} /></button><small>阅读时上下拖动调位置，轻触画面播放或暂停</small></footer>

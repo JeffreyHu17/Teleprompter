@@ -35,9 +35,10 @@ import {
 import { useTeleprompter } from './useTeleprompter';
 import { isBrowserLocalDisplayActive } from './browserSession';
 import { navigateBrowserMode } from '../web/navigation';
-import type { FunAsrBackend, FunAsrModelId, LayoutReport, MirrorMode, SessionCommand, TypographySettings } from '../types/session';
+import type { FunAsrBackend, FunAsrModelId, LayoutReport, MirrorMode, TypographySettings } from '../types/session';
 import { PrompterSurface } from '../components/PrompterSurface';
-import { anchorAt } from '../core/session';
+import { speedStep } from '../core/controllerKeys';
+import { ControllerKeys, useControllerKeys } from '../components/ControllerKeys';
 import { platformCapabilities } from './capabilities';
 
 const FONT_OPTIONS = [
@@ -48,16 +49,6 @@ const FONT_OPTIONS = [
   { label: '宋体', value: 'SimSun, "Songti SC", serif' },
   { label: '等宽', value: '"SFMono-Regular", Consolas, monospace' },
 ];
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!target || !(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (target instanceof HTMLTextAreaElement) return true;
-  if (target instanceof HTMLInputElement) {
-    return /^(text|search|password|email|number|tel|url)$/i.test(target.type);
-  }
-  return false;
-}
 
 export function ControlView() {
   const { state, displays, audioInputs, refreshAudioInputs, command, toggleDisplay, importScript, openSpeechSettings, installFunAsr, inspectFunAsr, openFunAsrModels, deleteFunAsrModel } = useTeleprompter({ captureSpeech: true });
@@ -126,50 +117,7 @@ export function ControlView() {
 
   useEffect(() => setDraft(state.document.rawText), [state.document.revision]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isEditableTarget(event.target)) return;
-
-      const isSpace = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar' || event.keyCode === 32;
-      const isEnter = event.code === 'Enter' || event.key === 'Enter' || event.keyCode === 13;
-      const isRight = event.code === 'ArrowRight' || event.key === 'ArrowRight' || event.key === 'Right' || event.keyCode === 39;
-      const isLeft = event.code === 'ArrowLeft' || event.key === 'ArrowLeft' || event.key === 'Left' || event.keyCode === 37;
-      const isDown = event.code === 'ArrowDown' || event.key === 'ArrowDown' || event.key === 'Down' || event.keyCode === 40;
-      const isUp = event.code === 'ArrowUp' || event.key === 'ArrowUp' || event.key === 'Up' || event.keyCode === 38;
-      const isPageDown = event.code === 'PageDown' || event.key === 'PageDown' || event.keyCode === 34;
-      const isPageUp = event.code === 'PageUp' || event.key === 'PageUp' || event.keyCode === 33;
-      const isHome = event.code === 'Home' || event.key === 'Home' || event.keyCode === 36;
-
-      const isBracketLeft = event.code === 'BracketLeft' || event.key === '[' || event.key === '【' || event.code === 'Minus' || event.key === '-';
-      const isBracketRight = event.code === 'BracketRight' || event.key === ']' || event.key === '】' || event.code === 'Equal' || event.key === '=' || event.key === '+';
-
-      let next: SessionCommand | null = null;
-      if (isSpace || isEnter) {
-        next = { type: 'togglePlay' };
-      } else if (isRight || isPageDown) {
-        next = { type: event.shiftKey ? 'navigateParagraph' : 'navigatePage', direction: 1 };
-      } else if (isLeft || isPageUp) {
-        next = { type: event.shiftKey ? 'navigateParagraph' : 'navigatePage', direction: -1 };
-      } else if (isDown) {
-        next = state.isPlaying ? { type: 'adjustSpeed', delta: -10 } : { type: 'scrollStep', deltaPx: 60 };
-      } else if (isUp) {
-        next = state.isPlaying ? { type: 'adjustSpeed', delta: 10 } : { type: 'scrollStep', deltaPx: -60 };
-      } else if (isBracketLeft) {
-        next = { type: 'adjustSpeed', delta: -10 };
-      } else if (isBracketRight) {
-        next = { type: 'adjustSpeed', delta: 10 };
-      } else if (isHome) {
-        next = { type: 'seek', anchor: anchorAt(state.document, 0) };
-      }
-      if (next) {
-        event.preventDefault();
-        event.stopPropagation();
-        command(next);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, { capture: true });
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [command, state.isPlaying, state.document]);
+  useControllerKeys(state, command);
 
   const commitDraft = () => {
     if (draft !== state.document.rawText) command({ type: 'setDocument', name: state.document.name, text: draft });
@@ -269,7 +217,7 @@ export function ControlView() {
         <button className="icon-button" title="向上回滚" onClick={() => command({ type: 'rewindStep' })}><RotateCcw /></button>
         <div className={state.playbackMode === 'ai' ? 'transport-field speed-field inactive' : 'transport-field speed-field'}>
           <span>滚速</span>
-          <HoldAdjustButton label="降低滚动速度" delta={-20} onAdjust={(delta) => command({ type: 'adjustSpeed', delta })}>-</HoldAdjustButton>
+          <HoldAdjustButton label="降低滚动速度" delta={-speedStep(state.typography)} onAdjust={(delta) => command({ type: 'adjustSpeed', delta })}>-</HoldAdjustButton>
           <input
             className="speed-input"
             type="number"
@@ -279,7 +227,7 @@ export function ControlView() {
             aria-label="滚动速度"
             onChange={(event) => command({ type: 'setSpeed', speed: Number(event.target.value) })}
           />
-          <HoldAdjustButton label="提高滚动速度" delta={20} onAdjust={(delta) => command({ type: 'adjustSpeed', delta })}>+</HoldAdjustButton>
+          <HoldAdjustButton label="提高滚动速度" delta={speedStep(state.typography)} onAdjust={(delta) => command({ type: 'adjustSpeed', delta })}>+</HoldAdjustButton>
           <small>px/s</small>
         </div>
         {(capabilities.systemSpeech || capabilities.funAsr) && (
@@ -585,6 +533,7 @@ export function ControlView() {
             <RangeField label="段间距" value={state.typography.paragraphSpacing} min={0} max={12} step={0.1} suffix="em" onChange={(paragraphSpacing) => command({ type: 'setTypography', patch: { paragraphSpacing } })} />
             <RangeField label="左右间距" value={state.typography.sidePadding} min={0} max={2000} step={5} suffix="px" onChange={(sidePadding) => command({ type: 'setTypography', patch: { sidePadding } })} />
             <RangeField label="焦点位置" value={state.typography.focusPosition} min={0} max={100} suffix="%" onChange={(focusPosition) => handleFocusParamChange({ focusPosition })} />
+            <label className="toggle-row">提词屏常显焦点线<input type="checkbox" checked={Boolean(state.typography.showReadingGuide)} onChange={(event) => command({ type: 'setTypography', patch: { showReadingGuide: event.target.checked } })} /></label>
             <RangeField label="高亮强度" value={state.typography.focusOpacity} min={0} max={1} step={0.01} onChange={(focusOpacity) => handleFocusParamChange({ focusOpacity })} />
             <div className="alignment-row">
               <span>对齐</span>
@@ -597,13 +546,7 @@ export function ControlView() {
           </SettingsSection>
 
           <SettingsSection className="help-settings" icon={<Keyboard size={15} />} title="快捷键">
-            <div className="shortcut-grid">
-              <kbd>Space / Enter</kbd><span>播放 / 暂停</span>
-              <kbd>← → / PgUp PgDn</kbd><span>按页跳转 (Shift 按段)</span>
-              <kbd>↑ ↓</kbd><span>单步滚动 (暂停) / 调速 (播放)</span>
-              <kbd>[ ]</kbd><span>微调速度 (±10)</span>
-              <kbd>Home</kbd><span>回到开头</span>
-            </div>
+            <ControllerKeys />
           </SettingsSection>
         </aside>
 

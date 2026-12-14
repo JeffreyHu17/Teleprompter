@@ -3,10 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, FlipHorizontal2, Maximize2, Minus, Pause, Play, Plus } from 'lucide-react';
 import { useTeleprompter } from './useTeleprompter';
 import { startBrowserLocalDisplaySync } from './browserSession';
-import type { LayoutReport, MirrorMode, ScriptAnchor, SessionCommand } from '../types/session';
+import type { LayoutReport, MirrorMode, ScriptAnchor } from '../types/session';
+import { speedStep } from '../core/controllerKeys';
+import { useControllerKeys } from '../components/ControllerKeys';
 import { PrompterSurface } from '../components/PrompterSurface';
 import { usePrompterGestures } from '../components/usePrompterGestures';
-import { anchorAt, focusAnchorForState } from '../core/session';
+import { focusAnchorForState } from '../core/session';
 
 const MIRROR_OPTIONS: Array<{ mode: MirrorMode; label: string }> = [
   { mode: 'none', label: '正常' },
@@ -168,71 +170,11 @@ export function DisplayView({ onExit, remote = false }: { onExit?: () => void; r
     void toggleFullScreen();
   }, [revealControls, toggleFullScreen]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target;
-      if (target instanceof HTMLTextAreaElement) return;
-      if (target instanceof HTMLInputElement && /^(text|search|password|email|number|tel|url)$/i.test(target.type)) return;
-
-      const isSpace = event.code === 'Space' || event.key === ' ' || event.key === 'Spacebar' || event.keyCode === 32;
-      const isEnter = event.code === 'Enter' || event.key === 'Enter' || event.keyCode === 13;
-      const isRight = event.code === 'ArrowRight' || event.key === 'ArrowRight' || event.key === 'Right' || event.keyCode === 39;
-      const isLeft = event.code === 'ArrowLeft' || event.key === 'ArrowLeft' || event.key === 'Left' || event.keyCode === 37;
-      const isDown = event.code === 'ArrowDown' || event.key === 'ArrowDown' || event.key === 'Down' || event.keyCode === 40;
-      const isUp = event.code === 'ArrowUp' || event.key === 'ArrowUp' || event.key === 'Up' || event.keyCode === 38;
-      const isPageDown = event.code === 'PageDown' || event.key === 'PageDown' || event.keyCode === 34;
-      const isPageUp = event.code === 'PageUp' || event.key === 'PageUp' || event.keyCode === 33;
-      const isHome = event.code === 'Home' || event.key === 'Home' || event.keyCode === 36;
-
-      const isBracketLeft = event.code === 'BracketLeft' || event.key === '[' || event.key === '【' || event.code === 'Minus' || event.key === '-';
-      const isBracketRight = event.code === 'BracketRight' || event.key === ']' || event.key === '】' || event.code === 'Equal' || event.key === '=' || event.key === '+';
-
-      let next: SessionCommand | null = null;
-      if (isSpace || isEnter) {
-        next = { type: 'togglePlay' };
-      } else if (isRight || isPageDown) {
-        next = { type: event.shiftKey ? 'navigateParagraph' : 'navigatePage', direction: 1 };
-      } else if (isLeft || isPageUp) {
-        next = { type: event.shiftKey ? 'navigateParagraph' : 'navigatePage', direction: -1 };
-      } else if (isDown) {
-        next = state.isPlaying ? { type: 'adjustSpeed', delta: -10 } : { type: 'scrollStep', deltaPx: 60 };
-      } else if (isUp) {
-        next = state.isPlaying ? { type: 'adjustSpeed', delta: 10 } : { type: 'scrollStep', deltaPx: -60 };
-      } else if (isBracketLeft) {
-        next = { type: 'adjustSpeed', delta: -10 };
-      } else if (isBracketRight) {
-        next = { type: 'adjustSpeed', delta: 10 };
-      } else if (isHome) {
-        next = { type: 'seek', anchor: anchorAt(state.document, 0) };
-      } else if (event.key === 'f' || event.key === 'F') {
-        void toggleFullScreen();
-        event.preventDefault();
-        event.stopPropagation();
-        revealControls();
-        return;
-      } else if (event.key === 'Escape') {
-        if (document.fullscreenElement) {
-          void document.exitFullscreen().catch(() => {});
-        } else if (state.isPlaying) {
-          next = { type: 'setPlaying', playing: false };
-        }
-      }
-
-      if (next) {
-        event.preventDefault();
-        event.stopPropagation();
-        command(next);
-        revealControls();
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown, { capture: true });
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [command, revealControls, state.isPlaying, state.document, toggleFullScreen]);
+  useControllerKeys(state, command, { fullscreen: toggleFullScreen, reveal: revealControls });
 
   return (
     <div
-      className="display-touch-surface"
+      className={window.teleprompter ? 'display-touch-surface native-display' : 'display-touch-surface'}
       onDoubleClick={handleDoubleClick}
       {...gestures}
       onPointerDown={(event) => { revealControls(); gestures.onPointerDown(event); }}
@@ -284,12 +226,12 @@ export function DisplayView({ onExit, remote = false }: { onExit?: () => void; r
         }}
       >
         <button title="上一页" aria-label="上一页" onClick={() => command({ type: 'navigatePage', direction: -1 })}><ChevronLeft /></button>
-        <button title="降低速度" aria-label="降低速度" onClick={() => command({ type: 'adjustSpeed', delta: -10 })}><Minus /></button>
+        <button title="降低速度" aria-label="降低速度" onClick={() => command({ type: 'adjustSpeed', delta: -speedStep(state.typography) })}><Minus /></button>
         <button className="display-control-play" title="播放或暂停" aria-label="播放或暂停" onClick={() => command({ type: 'togglePlay' })}>
           {state.isPlaying ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
         </button>
         <span>{Math.round(state.scrollSpeedPxPerSecond)} px/s</span>
-        <button title="提高速度" aria-label="提高速度" onClick={() => command({ type: 'adjustSpeed', delta: 10 })}><Plus /></button>
+        <button title="提高速度" aria-label="提高速度" onClick={() => command({ type: 'adjustSpeed', delta: speedStep(state.typography) })}><Plus /></button>
         <button title="下一页" aria-label="下一页" onClick={() => command({ type: 'navigatePage', direction: 1 })}><ChevronRight /></button>
         <button
           title="镜像模式"

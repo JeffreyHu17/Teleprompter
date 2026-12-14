@@ -59,6 +59,7 @@ export interface TypographySettings {
   focusColor: string;
   focusPosition: number;
   focusOpacity: number;
+  showReadingGuide?: boolean;
 }
 
 export interface DisplayInfo {
@@ -147,6 +148,7 @@ export interface SessionState {
   speech: SpeechTrackerState;
   funasr: FunAsrState;
   focusAdjusting?: boolean;
+  pageTransition?: boolean;
 }
 
 export type SessionCommand =

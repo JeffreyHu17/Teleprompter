@@ -97,6 +97,7 @@ export const DEFAULT_TYPOGRAPHY: TypographySettings = {
   focusColor: '#f2c94c',
   focusPosition: 42,
   focusOpacity: 0.16,
+  showReadingGuide: false,
 };
 
 export function initialSessionState(platform: 'macos' | 'windows' | 'android' | 'browser' = 'macos'): SessionState {
@@ -378,6 +379,7 @@ export function sessionReducer(state: SessionState, command: SessionCommand): Se
       patch = {
         anchor: nextAnchor,
         scrollOffsetPx: nextScroll,
+        pageTransition: true,
         isPlaying: false,
       };
       break;
@@ -475,5 +477,10 @@ export function sessionReducer(state: SessionState, command: SessionCommand): Se
     }
   }
 
+  // End the page animation on real movement, not an identical display acknowledgement.
+  if (state.pageTransition && command.type !== 'navigatePage' && (
+    (patch.scrollOffsetPx !== undefined && patch.scrollOffsetPx !== state.scrollOffsetPx)
+    || patch.isPlaying || patch.typography || patch.document || patch.playbackMode
+  )) patch.pageTransition = false;
   return { ...state, ...patch, revision: state.revision + 1 };
 }

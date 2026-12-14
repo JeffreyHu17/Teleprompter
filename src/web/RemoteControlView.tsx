@@ -5,6 +5,8 @@ import { dispatchBrowserCommand, getBrowserState, subscribeBrowserState } from '
 import { DEFAULT_TYPOGRAPHY, anchorAt } from '../core/session';
 import { navigateBrowserMode } from './navigation';
 import type { LayoutReport, MirrorMode, SessionCommand, SessionState } from '../types/session';
+import { speedStep } from '../core/controllerKeys';
+import { ControllerKeys, useControllerKeys } from '../components/ControllerKeys';
 import { RemoteProgramPreview } from './RemoteProgramPreview';
 import { QrCode } from './remote/QrCode';
 import { QrScanner } from './remote/QrScanner';
@@ -101,6 +103,8 @@ export function RemoteControlView() {
   }, [peerState.status]);
 
   const remoteConnected = peerState.status === 'connected';
+
+  useControllerKeys(state, command);
 
   const pageNumber = useMemo(() => {
     const offsets = state.layout?.pageScrollOffsets ?? [];
@@ -206,7 +210,7 @@ export function RemoteControlView() {
           </button>
           <button aria-label="下一页" onClick={() => command({ type: 'navigatePage', direction: 1 })}><ChevronRight /></button>
         </section>
-        <section className="remote-speed" aria-label="滚动速度控制"><span>滚速</span><div><button aria-label="降低速度" onClick={() => command({ type: 'adjustSpeed', delta: -5 })}><Minus /></button><label><input aria-label="滚动速度" type="number" inputMode="numeric" min="1" max="2000" value={state.scrollSpeedPxPerSecond} onChange={(event) => { if (event.target.value) command({ type: 'setSpeed', speed: Number(event.target.value) }); }} /><small>px/s</small></label><button aria-label="提高速度" onClick={() => command({ type: 'adjustSpeed', delta: 5 })}><Plus /></button></div></section>
+        <section className="remote-speed" aria-label="滚动速度控制"><span>滚速</span><div><button aria-label="降低速度" onClick={() => command({ type: 'adjustSpeed', delta: -speedStep(state.typography) })}><Minus /></button><label><input aria-label="滚动速度" type="number" inputMode="numeric" min="1" max="2000" value={state.scrollSpeedPxPerSecond} onChange={(event) => { if (event.target.value) command({ type: 'setSpeed', speed: Number(event.target.value) }); }} /><small>px/s</small></label><button aria-label="提高速度" onClick={() => command({ type: 'adjustSpeed', delta: speedStep(state.typography) })}><Plus /></button></div></section>
         <div className="remote-quick-actions"><button onClick={() => command({ type: 'navigateParagraph', direction: -1 })}>上一段</button><button onClick={() => { command({ type: 'setPlaying', playing: false }); command({ type: 'seek', anchor: anchorAt(state.document, 0) }); }}>回到开头</button><button onClick={() => command({ type: 'navigateParagraph', direction: 1 })}>下一段</button></div>
       </div>
 
@@ -280,6 +284,7 @@ export function RemoteControlView() {
             <label>段落间距 <output>{state.typography.paragraphSpacing.toFixed(2)}</output><input type="range" min="0" max="3" step="0.05" value={state.typography.paragraphSpacing} onChange={(event) => command({ type: 'setTypography', patch: { paragraphSpacing: Number(event.target.value) } })} /></label>
             <label>左右间距 <output>{state.typography.sidePadding}px</output><input type="range" min="0" max="400" step="4" value={Math.min(400, state.typography.sidePadding)} onChange={(event) => command({ type: 'setTypography', patch: { sidePadding: Number(event.target.value) } })} /></label>
             <label>焦点位置 <output>{state.typography.focusPosition}%</output><input type="range" min="10" max="80" value={state.typography.focusPosition} onChange={(event) => command({ type: 'setTypography', patch: { focusPosition: Number(event.target.value) } })} /></label>
+            <label>提词屏常显焦点线<input type="checkbox" checked={Boolean(state.typography.showReadingGuide)} onChange={(event) => command({ type: 'setTypography', patch: { showReadingGuide: event.target.checked } })} /></label>
             <div className="remote-mirror-setting">
               <span>镜像模式</span>
               <div className="remote-mirror-options">
@@ -298,6 +303,7 @@ export function RemoteControlView() {
             <div className="remote-setting-actions">
               <button onClick={resetTypography}><RotateCcw />恢复默认排版</button>
             </div>
+            <ControllerKeys />
           </div>
         </details>
       </div>

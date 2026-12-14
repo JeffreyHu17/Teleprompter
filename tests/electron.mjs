@@ -187,7 +187,7 @@ try {
   const beforePlay = await controller.evaluate(async () => (await window.teleprompter.getState()).isPlaying);
   const offsetBeforePlay = await controller.evaluate(async () => (await window.teleprompter.getState()).anchor.globalOffset);
   const scrollBeforePlay = await controller.evaluate(async () => (await window.teleprompter.getState()).scrollOffsetPx);
-  assert.equal(await display.locator('.focus-band').count(), 0, 'fixed mode must not show the AI focus band');
+  assert.equal(await display.locator('.focus-band.is-visible').count(), 0, 'fixed mode must not show the AI focus band');
   assert.equal(await display.locator('.current-character').count(), 0, 'fixed mode must not highlight characters');
   assert.equal(await display.locator('.text-width-guides').count(), 0, 'window guides must never appear in the output window');
   await pressControllerKey(controller, 'Space');
@@ -203,7 +203,8 @@ try {
   await pressControllerKey(controller, 'ArrowUp');
   await controller.waitForTimeout(100);
   const speed = await controller.evaluate(async () => (await window.teleprompter.getState()).scrollSpeedPxPerSecond);
-  assert.equal(speed, 40);
+  const typography = await controller.evaluate(async () => (await window.teleprompter.getState()).typography);
+  assert.equal(speed, 30 + Math.min(100, Math.max(20, 5 * Math.round(typography.fontSize * typography.lineHeight / 20))));
   await pressControllerKey(controller, 'ArrowDown');
   await controller.waitForTimeout(100);
   assert.equal(await controller.evaluate(async () => (await window.teleprompter.getState()).scrollSpeedPxPerSecond), 30);

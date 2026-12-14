@@ -1699,6 +1699,9 @@ kbd {
   height: 100%;
   overflow: hidden;
   user-select: none;
+}
+
+.native-display .prompter-output {
   cursor: none;
 }
 
@@ -1734,6 +1737,22 @@ kbd {
 
 .text-width-guides span:last-child {
   right: 0;
+}
+
+.reading-guide {
+  position: absolute;
+  inset-inline: 0;
+  height: 4px;
+  transform: translateY(-50%);
+  background: linear-gradient(to right, currentColor 0 3%, transparent 3% 97%, currentColor 97%);
+  pointer-events: none;
+}
+.reading-guide::after {
+  content: "";
+  position: absolute;
+  inset: 1px 0;
+  background: currentColor;
+  opacity: .32;
 }
 
 .focus-band {
@@ -3065,3 +3084,19 @@ kbd {
   color: var(--text);
   padding: 0 12px;
 }
+
+.controller-keys { display: grid; min-width: 0; font-size: 13px; gap: 4px; }
+.controller-keys p { margin: 6px 0 12px; color: var(--muted); line-height: 1.6; }
+.controller-keys button {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; min-height: 44px; padding: 8px; font-size: inherit; color: var(--text);
+  background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px;
+}
+.controller-keys button span:last-child { color: var(--green); overflow-wrap: anywhere; text-align: right; }
+.controller-keys button:disabled { opacity: .5; }
+.controller-keys dialog {
+  width: min(320px, 90vw); padding: 20px; background: var(--surface-0); color: var(--text);
+  border: 1px solid var(--line-strong); border-radius: 14px;
+}
+.controller-keys dialog::backdrop { background: #0009; }
+.controller-keys dialog button { display: inline-flex; margin-right: 8px; }
