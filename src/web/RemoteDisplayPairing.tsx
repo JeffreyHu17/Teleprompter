@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Copy, Link2, RotateCcw } from 'lucide-react';
+import { hasAutoReply, relayPairing } from './remote/pairingRelay';
 import { QrCode } from './remote/QrCode';
 import { QrScanner } from './remote/QrScanner';
 import { copyText } from './remote/clipboard';
@@ -22,6 +23,7 @@ export function RemoteDisplayPairing() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [autoOffer, setAutoOffer] = useState('');
   const startedRef = useRef(false);
   const offerAttemptRef = useRef(0);
 
@@ -40,11 +42,14 @@ export function RemoteDisplayPairing() {
     }
 
     const attempt = ++offerAttemptRef.current;
+    setAutoOffer('');
+    setAnswer('');
     setError(null);
     setCopyStatus(null);
     try {
       const nextAnswer = await peer.acceptOffer(payload);
       if (attempt !== offerAttemptRef.current) return false;
+      if (hasAutoReply(value)) setAutoOffer(value);
       setAnswer(nextAnswer);
       setScannerOpen(false);
       return true;
@@ -60,16 +65,26 @@ export function RemoteDisplayPairing() {
     const payload = pairingPayloadFromLocation();
     if (!payload) return;
     startedRef.current = true;
-    void acceptOffer(payload);
+    void acceptOffer(window.location.href);
   }, [acceptOffer]);
 
   useEffect(() => {
     if (snapshot.status !== 'connected') return;
     setAnswer('');
+    setAutoOffer('');
     const url = new URL(window.location.href);
     url.hash = '';
     history.replaceState(null, '', url);
   }, [snapshot.status]);
+
+  useEffect(() => {
+    if (!autoOffer || !answer) return;
+    const relay = relayPairing(autoOffer, answer);
+    let active = true;
+    void relay.result.catch(() => { if (active) setAutoOffer(''); });
+    const fallback = setTimeout(() => setAutoOffer(''), 10_000);
+    return () => { active = false; clearTimeout(fallback); relay.cancel(); };
+  }, [autoOffer, answer]);
 
   const handleOfferScan = useCallback((value: string) => acceptOffer(value), [acceptOffer]);
 
@@ -82,6 +97,7 @@ export function RemoteDisplayPairing() {
     ++offerAttemptRef.current;
     peer.close();
     setAnswer('');
+    setAutoOffer('');
     setManualOffer('');
     setError(null);
     setCopyStatus(null);
@@ -95,15 +111,17 @@ export function RemoteDisplayPairing() {
       <section className="remote-display-card">
         <header className="remote-display-header">
           <span className="remote-display-kicker">REMOTE DISPLAY</span>
-          <h1>{answer ? '返回主控设备' : '连接主控设备'}</h1>
+          <h1>{answer && !autoOffer ? '返回主控设备' : '连接主控设备'}</h1>
           <p>
-            {answer
+            {answer && autoOffer ? '正在加密回传配对信息…' : answer
               ? '主控扫描返回二维码后即可完成 P2P 连接。'
               : '扫描主控二维码最方便；也可以粘贴配对链接或原始配对信息。'}
           </p>
         </header>
 
-        {answer ? (
+        {answer && autoOffer ? (
+          <button onClick={() => setAutoOffer('')}>改用返回二维码</button>
+        ) : answer ? (
           <div className="remote-display-answer">
             <div className="remote-display-qr-wrap">
               <QrCode value={answer} label="返回主控设备的配对二维码" size={280} />
