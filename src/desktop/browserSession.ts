@@ -230,8 +230,19 @@ export function subscribeBrowserState(listener: BrowserStateListener): () => voi
   return () => listeners.delete(listener);
 }
 
+// Only paired WebRTC controllers follow this clock. A delayed/backgrounded
+// display must not leave the phone scrolling independently through the script.
+type RemoteClock = 'waiting' | { offset: number; receivedAt: number };
+let remoteClock: RemoteClock | null = null;
+const MAX_PREDICTION_MS = 400;
+
+export function followRemoteClock(offset: number | 'waiting' | null): void {
+  remoteClock = typeof offset === 'number' ? { offset, receivedAt: performance.now() } : offset;
+  updatePlaybackClock();
+}
+
 function shouldTick(): boolean {
-  return state.isPlaying && state.playbackMode === 'fixed' && Boolean(state.layout);
+  return remoteClock !== 'waiting' && state.isPlaying && state.playbackMode === 'fixed' && Boolean(state.layout);
 }
 
 function updatePlaybackClock(): void {
@@ -253,8 +264,16 @@ function tick(now: number): void {
   const activeFrame = tickFrame;
   const delta = now - lastTick;
   lastTick = now;
-  const elapsedMs = Math.max(0, delta);
-  if (shouldTick()) dispatchBrowserCommand({ type: 'tick', elapsedMs });
+  let elapsedMs = Math.max(0, delta);
+  if (remoteClock && remoteClock !== 'waiting') {
+    const age = Math.max(0, now - remoteClock.receivedAt);
+    const target = remoteClock.offset + state.scrollSpeedPxPerSecond * Math.min(age, MAX_PREDICTION_MS) / 1000;
+    // Gently slew small phase errors rather than jumping back every heartbeat.
+    const remainingMs = (target - state.scrollOffsetPx) * 1000 / state.scrollSpeedPxPerSecond;
+    elapsedMs = Math.max(0, Math.min(remainingMs, elapsedMs * 1.15, MAX_PREDICTION_MS));
+    if (age >= MAX_PREDICTION_MS && remainingMs <= elapsedMs) remoteClock = 'waiting';
+  }
+  if (elapsedMs > 0 && state.isPlaying && state.playbackMode === 'fixed') dispatchBrowserCommand({ type: 'tick', elapsedMs });
   if (tickFrame !== activeFrame || tickFrame === null) return;
   tickFrame = shouldTick() ? requestAnimationFrame(tick) : null;
 }

@@ -7,6 +7,7 @@ const sync = vi.hoisted(() => ({
   createBrowserSyncCommand: vi.fn(),
   dispatchBrowserCommand: vi.fn(),
   getBrowserState: vi.fn(),
+  followRemoteClock: vi.fn(),
   receiveBrowserSyncMessage: vi.fn(),
   registerBrowserSyncTransport: vi.fn(),
 }));
@@ -41,6 +42,7 @@ class MockEvents {
 
 class MockChannel extends MockEvents {
   readyState: RTCDataChannelState = 'connecting';
+  bufferedAmount = 0;
   send = vi.fn<(payload: string) => void>();
   close = vi.fn(() => {
     this.readyState = 'closed';
@@ -394,7 +396,90 @@ describe('remote pairing lifecycle', () => {
 });
 
 describe('remote playback position parity', () => {
-  it('sends display position once per second using the existing ping timer', async () => {
+  it('acks the post-reducer position immediately and reports playback and natural stop at 5 Hz', async () => {
+    const { channel } = await connectDisplay();
+    state = { ...state, layout: layout(), scrollOffsetPx: 212 };
+    channel.receive({ type: 'state', state, syncPlayback: true });
+    expect(JSON.parse(channel.send.mock.calls.at(-1)![0])).toMatchObject({ type: 'position', ackId: null });
+    channel.send.mockClear();
+    sync.receiveBrowserSyncMessage.mockImplementationOnce(() => { state = { ...state, isPlaying: true }; });
+    channel.receive({ type: 'command', id: 'play', command: { type: 'setPlaying', playing: true } });
+    expect(JSON.parse(channel.send.mock.calls[0][0])).toMatchObject({ ackId: 'play', playing: true, scrollOffsetPx: 212 });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(channel.send).toHaveBeenCalledTimes(2);
+    state = { ...state, isPlaying: false };
+    await vi.advanceTimersByTimeAsync(200);
+    expect(JSON.parse(channel.send.mock.calls[2][0])).toMatchObject({ ackId: 'play', playing: false });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(channel.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('sends authoritative display-local pause and drag instead of replaying relative edits', async () => {
+    const { channel } = await connectDisplay();
+    state = { ...state, layout: layout(), isPlaying: true };
+    channel.receive({ type: 'state', state, syncPlayback: true });
+    channel.send.mockClear();
+    state = { ...state, isPlaying: false, scrollOffsetPx: 77 };
+    senders.forEach(send => send({ type: 'command', id: 'tap', command: { type: 'togglePlay' } }));
+    state = { ...state, scrollOffsetPx: 87 };
+    senders.forEach(send => send({ type: 'command', id: 'move', command: { type: 'scrollStep', deltaPx: 10 } }));
+    expect(channel.send.mock.calls.map(([payload]) => JSON.parse(payload))).toMatchObject([
+      { type: 'position', playing: false, ackId: null, scrollOffsetPx: 77 },
+      { type: 'position', playing: false, ackId: null, scrollOffsetPx: 87 },
+    ]);
+  });
+
+  it('uses explicit intent and rejects feedback until the current command is acknowledged', async () => {
+    const remote = createRemote();
+    await remote.createOffer();
+    const channel = MockPeer.instances[0].channel;
+    channel.open();
+    state = { ...state, layout: layout(), scrollOffsetPx: 100 };
+    const position = {
+      type: 'position', documentRevision: state.document.revision, typographyKey: remoteTypographyKey(state.typography),
+      playing: false, scrollOffsetPx: 100, moveId: null, ackId: null,
+    };
+    channel.receive(position);
+    const toggle = (id: string) => {
+      state = { ...state, isPlaying: !state.isPlaying };
+      senders.forEach(send => send({ type: 'command', id, command: { type: 'togglePlay' } }));
+      expect(JSON.parse(channel.send.mock.calls.at(-1)![0]).command).toEqual({ type: 'setPlaying', playing: state.isPlaying });
+    };
+    toggle('play1');
+    expect(sync.followRemoteClock).toHaveBeenLastCalledWith('waiting');
+    toggle('pause');
+    channel.receive({ ...position, scrollOffsetPx: 55 });
+    channel.receive({ ...position, ackId: 'play1', playing: true });
+    channel.receive({ ...position, ackId: undefined, scrollOffsetPx: 75 });
+    expect(sync.dispatchBrowserCommand).not.toHaveBeenCalled();
+    channel.receive({ ...position, ackId: 'pause', scrollOffsetPx: 105 });
+    expect(sync.dispatchBrowserCommand).toHaveBeenLastCalledWith({ type: 'setPlaying', playing: false, scrollOffsetPx: 105 }, false);
+    toggle('play2');
+    channel.receive({ ...position, ackId: 'play2', playing: true });
+    expect(sync.followRemoteClock).toHaveBeenLastCalledWith(expect.any(Number));
+    channel.receive({ ...position, ackId: 'play2', playing: false, scrollOffsetPx: 800 });
+    expect(sync.dispatchBrowserCommand).toHaveBeenLastCalledWith({ type: 'setPlaying', playing: false, scrollOffsetPx: 800 }, false);
+  });
+
+  it('keeps only the last congested scrub, draining before non-scrub commands or at low water', async () => {
+    const remote = createRemote();
+    await remote.createOffer();
+    const channel = MockPeer.instances[0].channel;
+    channel.open();
+    channel.send.mockClear();
+    channel.bufferedAmount = 4096;
+    const scrub = (px: number) => senders.forEach(send => send({ type: 'command', id: String(px),
+      command: { type: 'setPlaying', playing: false, scrollOffsetPx: px } }));
+    scrub(11); scrub(12); scrub(13);
+    expect(channel.send).not.toHaveBeenCalled();
+    senders.forEach(send => send({ type: 'command', id: 'pause', command: { type: 'setPlaying', playing: false } }));
+    scrub(14); scrub(15);
+    channel.bufferedAmount = 0;
+    channel.emit('bufferedamountlow');
+    expect(channel.send.mock.calls.map(([payload]) => JSON.parse(payload).id)).toEqual(['13', 'pause', '15']);
+  });
+
+  it('sends legacy display position once per second using the existing ping timer', async () => {
     const { channel } = await connectDisplay();
     state = { ...state, layout: layout(), scrollOffsetPx: 212, isPlaying: true };
     channel.receive({ type: 'state', state: { ...state, layout: null } });

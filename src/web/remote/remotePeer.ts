@@ -4,6 +4,7 @@ import {
   createBrowserSyncCommand,
   dispatchBrowserCommand,
   getBrowserState,
+  followRemoteClock,
   receiveBrowserSyncMessage,
   registerBrowserSyncTransport,
   type BrowserSyncMessage,
@@ -26,10 +27,10 @@ type PairingEnvelope = {
 };
 
 type WireMessage =
-  | BrowserSyncMessage
+  | (BrowserSyncMessage & { syncPlayback?: boolean })
   | { type: 'ping'; sentAt: number }
   | { type: 'pong'; sentAt: number }
-  | { type: 'position'; documentRevision: number; typographyKey: string; playing: boolean; scrollOffsetPx: number; moveId?: string | null };
+  | { type: 'position'; documentRevision: number; typographyKey: string; playing: boolean; scrollOffsetPx: number; moveId?: string | null; ackId?: string | null };
 
 const PAIRING_PREFIX = 'teleprompter-pair-v1:';
 export const MAX_PAIRING_INPUT = 32768;
@@ -220,6 +221,11 @@ function allowedDisplayCommand(command: SessionCommand): boolean {
   }
 }
 
+function affectsPlayback(command: SessionCommand): boolean {
+  return ['togglePlay', 'setPlaying', 'scrollStep', 'seek', 'navigatePage', 'navigateParagraph',
+    'rewindStep', 'setSpeed', 'adjustSpeed', 'setMode', 'setDocument', 'setTypography'].includes(command.type);
+}
+
 export class RemotePeer {
   private peer: RTCPeerConnection | null = null;
   private channel: RTCDataChannel | null = null;
@@ -312,12 +318,27 @@ export class RemotePeer {
     let reportedLayout: ReturnType<typeof getBrowserState>['layout'] = null;
     let receivedControllerState = false;
     let moveId: string | null = null;
-    const sendPosition = () => {
+    // ackId is negotiated per ordered channel. Keep moveId for cached v1 clients.
+    let syncPlayback = false;
+    let ackId: string | null = null;
+    let lastPlaying = false;
+    let queuedMove: BrowserSyncMessage | null = null;
+    const flushMove = () => {
+      if (queuedMove && this.channel === channel && channel.readyState === 'open') {
+        channel.send(JSON.stringify(queuedMove));
+        queuedMove = null;
+      }
+    };
+    const sendPosition = (tick = 0) => {
       if (this.role !== 'display' || !receivedControllerState || channel.readyState !== 'open') return;
       const local = getBrowserState();
       if (!local.layout || local.layout.documentRevision !== local.document.revision) return;
+      if (tick && tick % 5 && !(syncPlayback && (local.isPlaying || lastPlaying))) return;
+      if (tick && channel.bufferedAmount > 2048) return;
+      lastPlaying = local.isPlaying;
       channel.send(JSON.stringify({
         type: 'position',
+        ...(syncPlayback ? { ackId } : {}),
         moveId,
         documentRevision: local.document.revision,
         typographyKey: remoteTypographyKey(local.typography),
@@ -327,21 +348,48 @@ export class RemotePeer {
     };
     const send = (message: BrowserSyncMessage) => {
       if (this.channel !== channel || channel.readyState !== 'open') return;
+      if (this.role === 'display' && syncPlayback && message.type === 'command'
+        && ['togglePlay', 'setPlaying', 'scrollStep'].includes(message.command.type)) {
+        // Display-local gestures already changed the authoritative state. Do
+        // not ask a lagging controller to invert its own play flag or apply deltas.
+        const local = getBrowserState();
+        if (local.layout?.documentRevision === local.document.revision) {
+          sendPosition();
+          return;
+        }
+      }
       if (this.role === 'control' && message.type === 'command') {
         const command = message.command;
-        if (command.type === 'scrollStep') {
+        if (command.type === 'togglePlay') {
+          // A toggle must not invert divergent state (e.g. display already at end).
+          message = { ...message, command: { ...command, type: 'setPlaying', playing: getBrowserState().isPlaying } };
+        } else if (command.type === 'scrollStep') {
           // Send the post-reducer position so differing scroll bounds cannot accumulate drift.
           const { isPlaying, scrollOffsetPx } = getBrowserState();
           message = { ...message, command: { type: 'setPlaying', playing: isPlaying, scrollOffsetPx } };
         }
+        if (affectsPlayback(command)) {
+          ackId = message.id;
+          if (syncPlayback && command.type !== 'setSpeed' && command.type !== 'adjustSpeed') {
+            followRemoteClock(getBrowserState().isPlaying ? 'waiting' : null);
+          }
+        }
         if (message.command.type === 'setPlaying' && message.command.scrollOffsetPx !== undefined) {
           moveId = message.id;
+          // Only supersede absolute scrubs. Never reorder across pause, play or seek.
+          if (channel.bufferedAmount > 2048 && !message.command.playing) {
+            queuedMove = message;
+            return;
+          }
         }
       }
+      flushMove();
       channel.send(JSON.stringify(message));
       if (message.type === 'command' && message.command.type === 'reportLayout') {
         reportedLayout = message.command.layout;
       }
+      if (this.role === 'display' && syncPlayback && message.type === 'command'
+        && (message.command.type === 'reportLayout' || affectsPlayback(message.command))) sendPosition();
     };
     const onOpen = () => {
       if (this.channel !== channel) return;
@@ -349,7 +397,7 @@ export class RemotePeer {
       this.detachTransport = registerBrowserSyncTransport(send);
       this.update({ status: 'connected', error: null });
       if (this.role === 'control') {
-        send({ type: 'state', state: getBrowserState() });
+        channel.send(JSON.stringify({ type: 'state', state: getBrowserState(), syncPlayback: true } satisfies WireMessage));
       }
       this.startPings(this.role === 'display' ? sendPosition : undefined);
     };
@@ -369,15 +417,29 @@ export class RemotePeer {
           if (this.role !== 'control') return;
           // Older displays omit moveId. New displays echo the last applied move.
           if (message.moveId !== undefined && message.moveId !== moveId) return;
+          if ((syncPlayback || message.ackId !== undefined) && message.ackId !== ackId) return;
           const local = getBrowserState();
           if (
             local.document.revision !== message.documentRevision
             || remoteTypographyKey(local.typography) !== message.typographyKey
-            || local.isPlaying !== message.playing
+            || typeof message.playing !== 'boolean'
             || !local.layout
-            || !Number.isFinite(message.scrollOffsetPx)
-            || message.scrollOffsetPx < 0
+            || !validOffset(message.scrollOffsetPx)
           ) return;
+          if (message.ackId !== undefined) {
+            syncPlayback = true;
+            // Anchor at receipt. A hotspot's two directions can differ sharply:
+            // adding half the RTT can make the phone lead the actual display.
+            const target = message.scrollOffsetPx;
+            followRemoteClock(message.playing ? target : null);
+            if (local.isPlaying !== message.playing
+              || (!message.playing && local.scrollOffsetPx !== target)
+              || Math.abs(target - local.scrollOffsetPx) >= 120) {
+              dispatchBrowserCommand({ type: 'setPlaying', playing: message.playing, scrollOffsetPx: target }, false);
+            }
+            return;
+          }
+          if (local.isPlaying !== message.playing) return;
           const corrected = correctedPreviewOffset(local.scrollOffsetPx, message.scrollOffsetPx, local.isPlaying);
           if (Math.abs(corrected - local.scrollOffsetPx) >= 0.5) {
             dispatchBrowserCommand({ type: 'setPlaying', playing: local.isPlaying, scrollOffsetPx: corrected }, false);
@@ -395,11 +457,14 @@ export class RemotePeer {
             state: { ...message.state, layout: reusableLayout },
           });
           receivedControllerState = true;
+          syncPlayback = message.syncPlayback === true;
 
           // The ordered, reliable channel only needs each local measurement once.
           // Repeated snapshots must not serialize and echo the same page arrays.
           if (reusableLayout && reusableLayout !== reportedLayout) {
             send(createBrowserSyncCommand({ type: 'reportLayout', layout: reusableLayout }));
+          } else if (reusableLayout && syncPlayback) {
+            sendPosition();
           } else if (!reusableLayout) {
             reportedLayout = null;
           }
@@ -412,6 +477,10 @@ export class RemotePeer {
           if (this.role === 'control' && (typeof message.id !== 'string' || !message.id || message.id.length > 128
             || !allowedDisplayCommand(message.command))) return;
           receiveBrowserSyncMessage(message);
+          if (this.role === 'display' && syncPlayback && affectsPlayback(message.command)) {
+            ackId = message.id;
+            sendPosition();
+          }
         }
       } catch (error) {
         this.update({ error: error instanceof Error ? error.message : String(error) });
@@ -422,10 +491,14 @@ export class RemotePeer {
       this.releaseChannel();
       this.update({ status: 'disconnected', latencyMs: null, error: this.snapshot.error ?? '数据通道已关闭，请重新配对' });
     };
+    channel.bufferedAmountLowThreshold = 512;
+    channel.addEventListener('bufferedamountlow', flushMove);
     channel.addEventListener('open', onOpen);
     channel.addEventListener('message', onMessage);
     channel.addEventListener('close', onClose);
     this.removeChannelListeners = () => {
+      channel.removeEventListener('bufferedamountlow', flushMove);
+      if (this.role === 'control' && syncPlayback) followRemoteClock(null);
       channel.removeEventListener('open', onOpen);
       channel.removeEventListener('message', onMessage);
       channel.removeEventListener('close', onClose);
@@ -433,18 +506,18 @@ export class RemotePeer {
     if (channel.readyState === 'open') onOpen();
   }
 
-  private startPings(sendPosition?: () => void): void {
+  private startPings(sendPosition?: (tick: number) => void): void {
     this.stopPings();
     let ticks = 0;
     this.pingTimer = window.setInterval(() => {
       if (this.channel?.readyState !== 'open') return;
-      sendPosition?.();
       ticks += 1;
-      // Share one timer for 1 Hz preview correction and 3 s RTT probes.
-      if (ticks % 3 === 0) {
+      sendPosition?.(ticks);
+      // 5 Hz while playing, 1 Hz idle/legacy, one RTT probe per 3 s.
+      if (!sendPosition || ticks % 15 === 0) {
         this.channel.send(JSON.stringify({ type: 'ping', sentAt: Date.now() } satisfies WireMessage));
       }
-    }, 1000);
+    }, sendPosition ? 200 : 3000);
   }
 
   private stopPings(): void {

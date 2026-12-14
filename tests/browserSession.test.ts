@@ -52,6 +52,29 @@ describe('browser playback clock', () => {
     expect(vi.mocked(requestAnimationFrame).mock.calls.length).toBe(requests);
   });
 
+  it('holds the paired preview for the display and bounds interpolation during a stall', () => {
+    session.dispatchBrowserCommand({ type: 'reportLayout', layout: layout() });
+    session.dispatchBrowserCommand({ type: 'setPlaying', playing: true });
+    session.followRemoteClock('waiting');
+    frame(200);
+    expect(session.getBrowserState().scrollOffsetPx).toBe(0);
+    session.followRemoteClock(0);
+    frame(100);
+    expect(session.getBrowserState().scrollOffsetPx).toBeCloseTo(3);
+    session.followRemoteClock(2);
+    frame(16);
+    expect(session.getBrowserState().scrollOffsetPx).toBeCloseTo(3); // No backwards step.
+    frame(2000);
+    expect(session.getBrowserState().scrollOffsetPx).toBeCloseTo(14);
+    expect(frames.size).toBe(0);
+    session.followRemoteClock(14);
+    frame(100);
+    expect(session.getBrowserState().scrollOffsetPx).toBeCloseTo(17);
+    session.followRemoteClock(null);
+    frame(2000);
+    expect(session.getBrowserState().scrollOffsetPx).toBeCloseTo(77);
+  });
+
   it('catches up after a background tab suspends animation frames', () => {
     session.dispatchBrowserCommand({ type: 'reportLayout', layout: layout() });
     session.dispatchBrowserCommand({ type: 'setPlaying', playing: true });
